@@ -116,6 +116,7 @@ bipedLeftLeg / bipedRightLeg
   "cubes": []
 }
 ```
+<img width="162" height="112" alt="image" src="https://github.com/user-attachments/assets/7b76a7d2-4819-4e69-aa5a-581eb7d1c8e2" />
 
 内置 `form_anubis_wolf_0.geo.json` 用的是相同原则：`ear_a_0` 与 `ear_b_0` 的
 `parent` 都是 `bipedHead`。
