@@ -245,7 +245,54 @@ public final class ModEvolutions {
 所有边的两端都必须在首次 Form 解析前存在、属于同一个 group，且目标 stage 恰好比来源
 高一级。分支没有命名约定时不要创建；普通 stage ID 应继续由 `stageId()` 生成。
 
-## 7. 模组入口的初始化顺序
+## 7. 注册 Perk 与 PerkTree
+
+Perk 是玩家可解锁的共享定义；PerkTree 描述 Perk 之间的前置关系。
+两者与 Form / Evolution 类似：
+
+- `Perk` 描述一个技能本身的解锁要求和解锁行为。
+- `PerkTree` 描述 Perk 节点之间的有向依赖关系。
+- 玩家已经解锁哪些 Perk 属于每玩家运行时数据，不存放在 `Perk` 对象中。
+- 一个 Perk 只能属于一个 PerkTree。
+- PerkTree 不重复保存 Perk 自身的经验、祭坛等级或行为。
+
+推荐单独建立 `ModPerks`：
+
+```java
+public final class ModPerks {
+    private static final SscRegistrar REGISTRAR =
+            SscJavaRegistries.registrar(MyAddon.MOD_ID);
+
+    public static final SscRegistryObject<Perk> CLAWS =
+            REGISTRAR.perk("claws", () ->
+                    Perk.builder()
+                            .experienceLevels(2)
+                            .requiredAttunerLevel(1)
+                            .build());
+
+    public static final SscRegistryObject<Perk> STRONG_CLAWS =
+            REGISTRAR.perk("strong_claws", () ->
+                    Perk.builder()
+                            .experienceLevels(4)
+                            .requiredAttunerLevel(2)
+                            .build());
+
+    public static final SscRegistryObject<PerkTree> CATGIRL_TREE =
+            REGISTRAR.perkTree("catgirl", () ->
+                    PerkTree.builder(
+                                    ResourceLocation.fromNamespaceAndPath(
+                                            MyAddon.MOD_ID, "catgirl"))
+                            .chain(CLAWS.id(), STRONG_CLAWS.id())
+                            .build());
+
+    private ModPerks() {}
+
+    public static void init() {
+        REGISTRAR.init();
+    }
+}
+
+## 8. 模组入口的初始化顺序
 
 在 Forge 的 `@Mod` 构造器中调用一次。Power / Condition / Action 应在 Form 前提交，
 Evolution 放在 Form 后最容易阅读：
@@ -268,7 +315,7 @@ public final class MyAddon {
 不要在 `FMLCommonSetupEvent`、玩家登录事件、tick 或命令执行时才注册定义；此时 Form
 解析或客户端渲染可能已经开始。也不要用反射、注解扫描或按需构造取代明确的 `init()`。
 
-## 8. Forge Java 注册与原 Fabric 内容的差异
+## 9. Forge Java 注册与原 Fabric 内容的差异
 
 | 主题 | Forge 当前 API | 原 Fabric / 迁移内容 |
 | --- | --- | --- |
@@ -282,7 +329,7 @@ public final class MyAddon {
 注册、事件订阅、玩家状态和网络层则应视为平台实现。`SscJavaRegistries` 的 API 形状是为
 未来 Fabric 对应实现预留的，但目前文档只保证 Forge 行为。
 
-## 9. 发布前检查
+## 10. 发布前检查
 
 1. 每个 `SscRegistrar` 只使用一个 namespace；同一 addon 的各 `Mod*` 分支使用该 addon 的 mod id。
 2. 每个 `static final` handle 都在相应 `Mod*.init()` 前被对应定义类触发声明。
