@@ -291,7 +291,7 @@ public final class ModPerks {
         REGISTRAR.init();
     }
 }
-
+```
 ## 8. 模组入口的初始化顺序
 
 在 Forge 的 `@Mod` 构造器中调用一次。Power / Condition / Action 应在 Form 前提交，
