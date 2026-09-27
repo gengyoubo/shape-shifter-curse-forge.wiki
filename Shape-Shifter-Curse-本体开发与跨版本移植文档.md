@@ -696,7 +696,7 @@ Pehkui | 玩家缩放、碰撞箱、眼高 | 保留 Pehkui
 Player Animator / PAL | 玩家动作骨骼播放 | Forge 自实现 BedrockAnimationPlayer + 动画 runtime
 GeckoLib | Form 模型和 Geo 渲染 | 保留 GeckoLib
 
-1. Power：替代 Apoli / Calio
+# 1. Power：替代 Apoli / Calio
 SSC 原版的 Power 系统主要建立在 Apoli/Calio 上。
 原版的大致关系是：
 JSON
@@ -722,7 +722,7 @@ Power Runtime
 ↓
 Event / Mixin / Service
 
-1.1 Power 定义
+# 1.1 Power 定义
 Power Definition 只描述 Power 本身，不保存玩家状态。
 例如：
 public record FormPowerDefinition(
@@ -759,7 +759,7 @@ Power ID
 Power Type
 JSON Data
 
-1.2 Calio 替代：自己解析 JSON
+# 1.2 Calio 替代：自己解析 JSON
 Calio 原本负责大量数据类型、SerializableData、Condition/Action 参数读取。
 Forge 中可以直接将 JSON 解析成统一 Definition。
 例如：
@@ -804,7 +804,7 @@ public final class PowerReloadListener
 同一个 JSON
 → 同一个行为
 
-1.3 Condition
+# 1.3 Condition
 Apoli 中很多 Power 会引用：
 {
   "condition": {
@@ -857,7 +857,7 @@ register(
 );
 
 这样可以替代一部分 Apoli Condition。
-1.4 Action
+# 1.4 Action
 Action 同样统一成：
 @FunctionalInterface
 public interface SscAction {
@@ -882,7 +882,7 @@ register(
 );
 
 复杂 Action 不要全部塞在一个事件类里，而应拆成独立 handler。
-1.5 Power Runtime
+# 1.5 Power Runtime
 真正执行 Power 时，根据 type 分发。
 例如：
 public interface PowerRuntime {
@@ -930,7 +930,7 @@ damage_over_time
 mana
 toggle
 
-1.6 不是所有 Power 都适合 Tick
+# 1.6 不是所有 Power 都适合 Tick
 这是自实现 Apoli 时最重要的一点。
 例如：
 modify_block_drop
@@ -973,7 +973,7 @@ public abstract class BlockDropMixin {
 所以：
 Power Runtime 不等于“所有 Power 都每 tick 执行”。
 
-1.7 玩家状态不能放进 Power Definition
+# 1.7 玩家状态不能放进 Power Definition
 错误：
 public final class DashPower {
 public final class DashPower {
@@ -999,7 +999,7 @@ FormPowerDefinition
 Player Power State
 = 每玩家运行时
 
-2. Form 切换后的 Power 刷新
+# 2. Form 切换后的 Power 刷新
 原版 Fabric 换 Form 时会重新应用 Origin，Apoli 会自动重建 Power。
 Forge 没有这一层，因此需要显式刷新。
 当前思路：
@@ -1075,7 +1075,7 @@ if (formChanged || powerSetChanged) {
     FormPowerEvents.onFormChanged(player);
 }
 
-4. 动画：替代 PAL
+# 4. 动画：替代 PAL
 高版本 SSC 使用 PlayerAnimationLib。
 PAL 帮 SSC 做的核心事情可以概括为：
 加载动画
@@ -1105,7 +1105,7 @@ PowerAnimationPacket
 ↓
 PowerAnimationClientHandler
 
-4.1 AnimationProfile
+# 4.1 AnimationProfile
 不要把资源路径散落在 renderer 里。
 public record Clip(
         String resourceFile,
@@ -1137,7 +1137,7 @@ AnimationProfile profile =
                 )
 
                 .build();
-4.2 读取 Bedrock 动画
+# 4.2 读取 Bedrock 动画
 核心是解析：
 {
   "animations": {
@@ -1168,7 +1168,7 @@ BoneAnimation bone =
                 channel(json, "position"),
                 channel(json, "scale")
         );
-4.3 关键帧采样
+# 4.3 关键帧采样
 private static Vec3 sample(
         Channel channel,
         float time
@@ -1213,7 +1213,7 @@ private static Vec3 sample(
             .value();
 }
 
-4.4 写入 PlayerModel
+# 4.4 写入 PlayerModel
 switch (boneName) {
 
     case "head" ->
@@ -1254,7 +1254,7 @@ part.xRot = rotation.x * DEG_TO_RAD;
 part.yRot = rotation.y * DEG_TO_RAD;
 part.zRot = rotation.z * DEG_TO_RAD;
 
-5. PAL 的 body 不能当普通 torso
+# 5. PAL 的 body 不能当普通 torso
 PAL 中：
 torso
 
@@ -1286,7 +1286,7 @@ case "body" ->
 model.body.xRot = ...
 
 否则 crawling、swimming、特殊 Form 的整体旋转会错误。
-6. Fade / Easing
+# 6. Fade / Easing
 PAL 会处理动画之间的 transition。
 Forge 可以自己保存：
 public record AnimationTransition(
@@ -1323,7 +1323,7 @@ return (float) (
         (1 - Math.cos(x * Math.PI)) / 2
 );
 
-7. 旋转必须走最短路径
+# 7. 旋转必须走最短路径
 错误：
 Mth.lerp(
         amount,
@@ -1358,7 +1358,7 @@ zRot
 
 使用 radians。
 不要混。
-8. Power Animation
+# 8. Power Animation
 服务端维护真正的播放状态：
 private static final Map<UUID, Playback> PLAYBACKS =
         new HashMap<>();
@@ -1411,3 +1411,197 @@ if (playback.mode() == Mode.TIME) {
                     playback.remainingTicks() - 1
             );
 }
+COUNT
+COUNT 不保存为 persistent state：
+public static void playWithCount(
+        ServerPlayer player,
+        ResourceLocation animationId,
+        int count
+) {
+    PLAYBACKS.remove(player.getUUID());
+
+    ModNetwork.sendPowerAnimation(
+            player,
+            PowerAnimationPacket.start(
+                    animationId,
+                    Mode.COUNT,
+                    count
+            )
+    );
+}
+
+客户端自行播放 N 次。
+LOOP
+public static void playLoop(
+        ServerPlayer player,
+        ResourceLocation animationId
+) {
+    Playback playback =
+            new Playback(
+                    animationId,
+                    Mode.LOOP,
+                    -1
+            );
+
+    PLAYBACKS.put(
+            player.getUUID(),
+            playback
+    );
+
+    broadcast(player, playback);
+}
+
+但客户端不要永久保存。
+# 9. Heartbeat + Lease
+public static final int HEARTBEAT_TICKS = 100;
+public static final int LOOP_LEASE_TICKS = 120;
+
+服务器：
+if (player.tickCount
+        % HEARTBEAT_TICKS == 0) {
+
+    ModNetwork.sendPowerAnimation(
+            player,
+            packet(playback).asRefresh()
+    );
+}
+
+LOOP 下发：
+duration =
+        LOOP_LEASE_TICKS;
+
+客户端：
+if (clock.expired(now)) {
+    PLAYBACKS.remove(player.getId());
+    return null;
+}
+
+这样即使 STOP 丢失，也不会永久卡动画。
+# 10. 客户端时钟
+public final class PlaybackClock {
+
+    private final double startedAt;
+    private double expiresAt;
+
+    public PlaybackClock(
+            double now,
+            int duration
+    ) {
+        this.startedAt = now;
+        renew(now, duration);
+    }
+
+    public void renew(
+            double now,
+            int duration
+    ) {
+        expiresAt =
+                duration < 0
+                        ? Double.POSITIVE_INFINITY
+                        : now + duration;
+    }
+
+    public float seconds(
+            double now,
+            float speed
+    ) {
+        return (float) (
+                (now - startedAt)
+                * speed
+                / 20.0
+        );
+    }
+}
+
+Heartbeat 只：
+renew(...)
+
+不能：
+new PlaybackClock(...)
+
+否则每 100 tick 动画都会重新开始。
+# 11. Late Tracking
+客户端第一次看到玩家：
+if (REQUESTED.add(player)) {
+
+    ModNetwork.CHANNEL.sendToServer(
+            new RequestPowerAnimationPacket(
+                    player.getId()
+            )
+    );
+}
+
+服务器：
+PowerAnimationService.synchronizeTo(
+        target,
+        receiver
+);
+
+只恢复：
+TIME
+LOOP
+
+不要恢复已经发出去的 COUNT。
+# 12. 动画优先级
+最终动画选择保持固定顺序：
+Selection selection(Player player) {
+
+    Selection transform =
+            transformSelection(player);
+
+    if (transform != null) {
+        return transform;
+    }
+
+    ActiveAnimation power =
+            PowerAnimationClientHandler.active(
+                    player,
+                    partialTick
+            );
+
+    if (power != null) {
+        return power.selection();
+    }
+
+    return locomotionSelection(player);
+}
+
+即：
+Transform
+>
+Power
+>
+Locomotion
+
+不要让普通 walk/run 把 Power Animation 覆盖。
+# 13. 装备模型必须复用同一份 Pose
+不要让：
+Form Body
+Armor
+Held Item
+Hat
+
+分别重新采样动画。
+正确做法：
+PlayerModelPose prepared =
+        PlayerModelPose.capture(model);
+
+之后：
+prepared.apply(playerModel);
+prepared.apply(armorModel);
+
+这样：
+手
+盔甲
+帽子
+手持物
+
+才能跟身体完全一致。
+同时，如果 SSC 已经提供：
+body root rotation
+
+就应该阻止 vanilla 再叠：
+swim rotation
+crawl rotation
+
+否则会发生双重旋转。
