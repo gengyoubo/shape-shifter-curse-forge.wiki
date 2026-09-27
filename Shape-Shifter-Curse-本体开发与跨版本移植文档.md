@@ -69,6 +69,7 @@ MissingPowerEvents
 非官方 ver/1.21.11 | 1.21.11 | PlayerAnimationLib | GeckoLib 5.4.5
 非官方 ver/26.1 | 26.1.2 | PlayerAnimationLib | GeckoLib 5.5.1
 Forge master | 1.20.1 | 自实现 BedrockAnimationPlayer | GeckoLib 4.8.4
+
 这里必须区分两个概念。
 GeckoLib 负责形态模型。
 例如：
@@ -684,3 +685,729 @@ Power 能运行
 
 这样定位 bug 会容易很多。
 ### 代码部分
+# SSC 核心基础设施
+SSC 原版并非完全自行实现所有底层系统，而是建立在多个库之上。跨 Loader 或跨大版本移植时，首先需要确定这些库在目标平台是否仍然可用；若不可用，则必须自行重实现其对应职责。
+原版依赖 | SSC 中承担的职责 | Forge 1.20.1 对应实现
+-- | -- | --
+Apoli | Power、Action、Condition、资源、Power Runtime | FormPowerRegistry、FormPowerEvents、FormActivePowerService、各类 Service/Mixin
+Calio | JSON/Data 类型解析、数据驱动基础 | Forge 自行解析 JSON / Registry
+CCA | 玩家 Form、Skin、Mana、Minion 等组件数据 | Forge Capability
+Pehkui | 玩家缩放、碰撞箱、眼高 | 保留 Pehkui
+Player Animator / PAL | 玩家动作骨骼播放 | Forge 自实现 BedrockAnimationPlayer + 动画 runtime
+GeckoLib | Form 模型和 Geo 渲染 | 保留 GeckoLib
+
+1. Power：替代 Apoli / Calio
+SSC 原版的 Power 系统主要建立在 Apoli/Calio 上。
+原版的大致关系是：
+JSON
+↓
+Calio 解析
+↓
+Apoli PowerType / Condition / Action
+↓
+Origin
+↓
+PowerHolderComponent
+↓
+玩家运行时 Power
+
+Forge 版本不能直接依赖这套结构，因此需要把它拆成几个独立部分重新实现：
+JSON Definition
+↓
+FormPowerRegistry
+↓
+Form → Power ID
+↓
+Power Runtime
+↓
+Event / Mixin / Service
+
+1.1 Power 定义
+Power Definition 只描述 Power 本身，不保存玩家状态。
+例如：
+public record FormPowerDefinition(
+        ResourceLocation id,
+        String type,
+        JsonObject data
+) {
+}
+
+注册表：
+public final class FormPowerRegistry {
+
+    private static Map<ResourceLocation, FormPowerDefinition> POWERS =
+            Map.of();
+
+    private static Map<ResourceLocation, List<ResourceLocation>> FORM_POWERS =
+            Map.of();
+
+    public static FormPowerDefinition get(ResourceLocation id) {
+        return POWERS.get(id);
+    }
+
+    public static List<ResourceLocation> idsForForm(ResourceLocation formId) {
+        return FORM_POWERS.getOrDefault(formId, List.of());
+    }
+}
+
+这里对应的是原 Apoli 的：
+PowerTypeRegistry
+Origin → PowerType
+
+但 Forge 不再创建 Apoli Power 对象，而是保存：
+Power ID
+Power Type
+JSON Data
+
+1.2 Calio 替代：自己解析 JSON
+Calio 原本负责大量数据类型、SerializableData、Condition/Action 参数读取。
+Forge 中可以直接将 JSON 解析成统一 Definition。
+例如：
+public final class PowerReloadListener
+        extends SimpleJsonResourceReloadListener {
+
+    public PowerReloadListener() {
+        super(new Gson(), "powers");
+    }
+
+    @Override
+    protected void apply(
+            Map<ResourceLocation, JsonElement> json,
+            ResourceManager manager,
+            ProfilerFiller profiler
+    ) {
+        Map<ResourceLocation, FormPowerDefinition> loaded =
+                new HashMap<>();
+
+        json.forEach((id, element) -> {
+            if (!element.isJsonObject()) {
+                return;
+            }
+
+            JsonObject object = element.getAsJsonObject();
+
+            String type = object.has("type")
+                    ? object.get("type").getAsString()
+                    : "";
+
+            loaded.put(
+                    id,
+                    new FormPowerDefinition(id, type, object)
+            );
+        });
+
+        FormPowerRegistry.replacePowers(loaded);
+    }
+}
+
+重点不是完全复刻 Calio API，而是保留：
+同一个 JSON
+→ 同一个行为
+
+1.3 Condition
+Apoli 中很多 Power 会引用：
+{
+  "condition": {
+    "type": "apoli:..."
+  }
+}
+
+Forge 可以统一成一个接口：
+@FunctionalInterface
+public interface SscCondition {
+
+    boolean test(
+            ServerPlayer player,
+            @Nullable Entity target,
+            JsonObject data
+    );
+}
+
+注册：
+public final class SscConditions {
+
+    private static final Map<ResourceLocation, SscCondition> REGISTRY =
+            new HashMap<>();
+
+    public static void register(
+            ResourceLocation id,
+            SscCondition condition
+    ) {
+        REGISTRY.put(id, condition);
+    }
+
+    public static boolean test(
+            ResourceLocation id,
+            ServerPlayer player,
+            @Nullable Entity target,
+            JsonObject data
+    ) {
+        SscCondition condition = REGISTRY.get(id);
+
+        return condition != null
+                && condition.test(player, target, data);
+    }
+}
+
+例如：
+register(
+        id("sneaking"),
+        (player, target, data) ->
+                player.isShiftKeyDown()
+);
+
+这样可以替代一部分 Apoli Condition。
+1.4 Action
+Action 同样统一成：
+@FunctionalInterface
+public interface SscAction {
+
+    void execute(
+            ServerPlayer player,
+            Entity target,
+            JsonObject data
+    );
+}
+
+例如：
+register(
+        id("set_on_fire"),
+        (player, target, data) -> {
+            int seconds = data.has("duration")
+                    ? data.get("duration").getAsInt()
+                    : 5;
+
+            target.setSecondsOnFire(seconds);
+        }
+);
+
+复杂 Action 不要全部塞在一个事件类里，而应拆成独立 handler。
+1.5 Power Runtime
+真正执行 Power 时，根据 type 分发。
+例如：
+public interface PowerRuntime {
+
+    void tick(
+            ServerPlayer player,
+            FormPowerDefinition definition
+    );
+}
+
+注册：
+private static final Map<String, PowerRuntime> RUNTIMES =
+        new HashMap<>();
+
+public static void register(
+        String type,
+        PowerRuntime runtime
+) {
+    RUNTIMES.put(type, runtime);
+}
+
+服务器 Tick：
+public static void tick(ServerPlayer player) {
+
+    FormPowerRegistry.visitActive(
+            player,
+            definition -> {
+
+                PowerRuntime runtime =
+                        RUNTIMES.get(definition.type());
+
+                if (runtime != null) {
+                    runtime.tick(player, definition);
+                }
+            }
+    );
+}
+
+这种 Power 适合：
+resource
+cooldown
+periodic_action
+apply_effect
+damage_over_time
+mana
+toggle
+
+1.6 不是所有 Power 都适合 Tick
+这是自实现 Apoli 时最重要的一点。
+例如：
+modify_block_drop
+always_sweeping
+soul_speed
+enhanced_falling_attack
+
+如果全都写成：
+PlayerTickEvent
+
+通常会出现行为不等价。
+正确做法是找到原版实际修改的位置。
+例如掉落：
+@Mixin(Block.class)
+public abstract class BlockDropMixin {
+
+    @Inject(
+            method = "...",
+            at = @At("...")
+    )
+    private static void ssc$modifyDrops(...) {
+
+        if (!FormPowerRegistry.has(
+                player,
+                id("modify_block_drop")
+        )) {
+            return;
+        }
+
+        // 修改真正的掉落结果
+    }
+}
+
+类似：
+攻击逻辑 → Attack / CriticalHit hook
+方块掉落 → Block drop hook
+附魔判断 → EnchantmentHelper
+移动阻力 → movement / stuck speed
+
+所以：
+Power Runtime 不等于“所有 Power 都每 tick 执行”。
+
+1.7 玩家状态不能放进 Power Definition
+错误：
+public final class DashPower {
+public final class DashPower {
+
+    private int cooldown;
+    private boolean active;
+}
+
+如果这个对象由 Registry 共享，那么所有玩家会共用状态。
+正确：
+private static final Map<UUID, Integer> COOLDOWNS =
+        new HashMap<>();
+
+或者放进 Capability：
+PlayerFormData data = SscApi.currentForm(player).orElseThrow();
+
+data.setPowerCooldown(id, ticks);
+
+定义和状态必须分开：
+FormPowerDefinition
+= 全局定义
+
+Player Power State
+= 每玩家运行时
+
+2. Form 切换后的 Power 刷新
+原版 Fabric 换 Form 时会重新应用 Origin，Apoli 会自动重建 Power。
+Forge 没有这一层，因此需要显式刷新。
+当前思路：
+public static void onFormChanged(ServerPlayer player) {
+
+    FormActivePowerService.onFormChanged(player);
+
+    BatAttachService.clear(player);
+
+    PowerAnimationService.stop(player);
+
+    player.refreshDimensions();
+
+    FormPowerEvents.onFormChanged(player);
+
+    MissingPowerEvents.onFormChanged(player);
+
+    FormActivePowerService.synchronizeMana(player);
+
+    InstinctService.synchronizeHud(player);
+
+    ModNetwork.sendFormSync(player);
+}
+
+不要让不同入口自己各写一套：
+自然成长
+催化剂
+命令
+诅咒之月
+Java API
+
+都应该最终进入统一的：
+FormManager.setForm()
+
+再由这里刷新 Power。
+3. Power 同步
+服务器应该是权威来源。
+不要让客户端单独根据 Form ID 猜：
+List<ResourceLocation> powers =
+        FormPowerRegistry.idsForForm(formId);
+
+更稳妥的是由服务器同步当前分配结果：
+public record SyncFormPacket(
+        ResourceLocation formId,
+        List<ResourceLocation> assignedPowerIds
+) {
+}
+
+服务器：
+List<ResourceLocation> ids =
+        FormPowerRegistry.idsForForm(form.id());
+
+send(
+        new SyncFormPacket(
+                form.id(),
+                ids
+        )
+);
+
+客户端：
+FormPowerRegistry.applySyncedPowerIds(
+        player,
+        packet.formId(),
+        packet.assignedPowerIds()
+);
+
+如果：
+Form ID 没变
+但 Power 集合变了
+
+同样应该触发刷新：
+if (formChanged || powerSetChanged) {
+    FormPowerEvents.onFormChanged(player);
+}
+
+4. 动画：替代 PAL
+高版本 SSC 使用 PlayerAnimationLib。
+PAL 帮 SSC 做的核心事情可以概括为：
+加载动画
+↓
+控制 PlayerModel 骨骼
+↓
+动画循环 / 次数 / 时间
+↓
+fade / easing
+↓
+动画优先级
+↓
+客户端播放
+
+Forge 自实现时，不需要复制整个 PAL，只实现 SSC 实际使用到的部分。
+当前结构：
+AnimationProfile
+↓
+FormAnimationSystem
+↓
+BedrockAnimationPlayer
+
+Power Animation 再额外经过：
+PowerAnimationService
+↓
+PowerAnimationPacket
+↓
+PowerAnimationClientHandler
+
+4.1 AnimationProfile
+不要把资源路径散落在 renderer 里。
+public record Clip(
+        String resourceFile,
+        String animationId,
+        float speed,
+        int fade,
+        AnimationTransition transition
+) {
+}
+
+例如：
+AnimationProfile profile =
+        AnimationProfile.builder()
+
+                .animation(
+                        "walk",
+                        "form_feral_common_walk",
+                        "animation.form.walk",
+                        1.2F,
+                        2
+                )
+
+                .animation(
+                        "run",
+                        "form_feral_common_run",
+                        "animation.form.run",
+                        2.3F,
+                        2
+                )
+
+                .build();
+4.2 读取 Bedrock 动画
+核心是解析：
+{
+  "animations": {
+    "animation.form.walk": {
+      "animation_length": 1.0,
+      "bones": {
+        "rightArm": {
+          "rotation": {}
+        }
+      }
+    }
+  }
+}
+
+读取：
+JsonObject root =
+        JsonParser.parseReader(reader)
+                .getAsJsonObject();
+
+JsonObject animation =
+        root.getAsJsonObject("animations")
+                .getAsJsonObject(animationId);
+
+Bone：
+BoneAnimation bone =
+        new BoneAnimation(
+                channel(json, "rotation"),
+                channel(json, "position"),
+                channel(json, "scale")
+        );
+4.3 关键帧采样
+private static Vec3 sample(
+        Channel channel,
+        float time
+) {
+    if (channel.frames().isEmpty()) {
+        return null;
+    }
+
+    if (channel.frames().size() == 1) {
+        return channel.frames().get(0).value();
+    }
+
+    for (int i = 1; i < channel.frames().size(); i++) {
+
+        Keyframe right = channel.frames().get(i);
+
+        if (time <= right.time()) {
+
+            Keyframe left =
+                    channel.frames().get(i - 1);
+
+            float span =
+                    right.time() - left.time();
+
+            float amount =
+                    span <= 0
+                            ? 1
+                            : (time - left.time()) / span;
+
+            return left.value().lerp(
+                    right.value(),
+                    applyEasing(
+                            right.easing(),
+                            amount
+                    )
+            );
+        }
+    }
+
+    return channel.frames()
+            .get(channel.frames().size() - 1)
+            .value();
+}
+
+4.4 写入 PlayerModel
+switch (boneName) {
+
+    case "head" ->
+            applyPart(
+                    model.head,
+                    rotation,
+                    position,
+                    Pivot.HEAD
+            );
+
+    case "torso" ->
+            applyPart(
+                    model.body,
+                    rotation,
+                    position,
+                    Pivot.TORSO
+            );
+
+    case "rightArm" ->
+            applyPart(
+                    model.rightArm,
+                    rotation,
+                    position,
+                    Pivot.RIGHT_ARM
+            );
+
+    case "leftArm" ->
+            applyPart(
+                    model.leftArm,
+                    rotation,
+                    position,
+                    Pivot.LEFT_ARM
+            );
+}
+
+Bedrock JSON 中 rotation 是角度：
+part.xRot = rotation.x * DEG_TO_RAD;
+part.yRot = rotation.y * DEG_TO_RAD;
+part.zRot = rotation.z * DEG_TO_RAD;
+
+5. PAL 的 body 不能当普通 torso
+PAL 中：
+torso
+
+和：
+body
+
+不是同一个概念。
+torso 是：
+PlayerModel.body
+
+而 body 是整个玩家 renderer 的 root transform。
+因此需要单独返回：
+public record BodyTransform(
+        float x,
+        float y,
+        float z,
+        float pitch,
+        float yaw,
+        float roll
+) {
+}
+
+例如：
+case "body" ->
+        bodyTransform =
+                bodyTransform(rotation, position);
+
+不能把 body 直接写：
+model.body.xRot = ...
+
+否则 crawling、swimming、特殊 Form 的整体旋转会错误。
+6. Fade / Easing
+PAL 会处理动画之间的 transition。
+Forge 可以自己保存：
+public record AnimationTransition(
+        Easing easing,
+        boolean skipFade
+) {
+}
+
+Blend：
+public float blend(
+        double elapsedTicks,
+        int fadeTicks
+) {
+    if (skipFade || fadeTicks <= 0) {
+        return 1;
+    }
+
+    float progress =
+            (float) Math.max(
+                    0,
+                    Math.min(
+                            1,
+                            elapsedTicks / fadeTicks
+                    )
+            );
+
+    return easing.apply(progress);
+}
+
+例如：
+IN_OUT_SINE
+
+return (float) (
+        (1 - Math.cos(x * Math.PI)) / 2
+);
+
+7. 旋转必须走最短路径
+错误：
+Mth.lerp(
+        amount,
+        170,
+        -170
+);
+
+这可能绕 340°。
+正确：
+public static float rotationDegrees(
+        float from,
+        float to,
+        float amount
+) {
+    float delta =
+            (to - from) % 360;
+
+    if (delta > 180) {
+        delta -= 360;
+    } else if (delta < -180) {
+        delta += 360;
+    }
+
+    return from + delta * amount;
+}
+
+JSON Bone 使用 degrees。
+模型最终的：
+xRot
+yRot
+zRot
+
+使用 radians。
+不要混。
+8. Power Animation
+服务端维护真正的播放状态：
+private static final Map<UUID, Playback> PLAYBACKS =
+        new HashMap<>();
+
+private record Playback(
+        ResourceLocation animationId,
+        Mode mode,
+        int remainingTicks
+) {
+}
+
+模式：
+public enum Mode {
+    TIME,
+    COUNT,
+    LOOP,
+    STOP
+}
+
+TIME
+public static void playWithTime(
+        ServerPlayer player,
+        ResourceLocation animationId,
+        int ticks
+) {
+    Playback playback =
+            new Playback(
+                    animationId,
+                    Mode.TIME,
+                    ticks
+            );
+
+    PLAYBACKS.put(
+            player.getUUID(),
+            playback
+    );
+
+    broadcast(player, playback);
+}
+服务器每 tick：
+if (playback.mode() == Mode.TIME) {
+
+    if (playback.remainingTicks() <= 1) {
+        stop(player);
+        return;
+    }
+
+    playback =
+            playback.withRemainingTicks(
+                    playback.remainingTicks() - 1
+            );
+}
